@@ -7,3 +7,4 @@ edition = "2024"
 eframe = "0.29"
 nokhwa = { version = "0.10", features = ["input-native"] }
 image = "0.25"
+chrono = "0.4"
