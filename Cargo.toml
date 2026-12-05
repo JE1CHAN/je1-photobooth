@@ -1,0 +1,9 @@
+[package]
+name = "je1-booth"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.29"
+nokhwa = { version = "0.10", features = ["input-native"] }
+image = "0.25"
