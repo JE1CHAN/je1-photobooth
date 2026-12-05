@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BROWN: Color32 = Color32::from_rgb(59, 42, 32);
 const TAN: Color32 = Color32::from_rgb(214, 190, 160);
-const CREAM: Color32 = Color32::from_rgb(250, 247, 242);
 const MIRROR: bool = true; // flip camera horizontally
+const COUNTDOWN_SECS: f32 = 5.0;
 
 const PAD: u32 = 40;
 const FOOTER: u32 = 150;
@@ -523,19 +523,53 @@ fn fit(size: egui::Vec2, max_w: f32, max_h: f32) -> egui::Vec2 {
     size * scale
 }
 
-fn glow(painter: &egui::Painter, rect: egui::Rect, radius: f32, t: f32) {
-    if t <= 0.01 {
-        return;
-    }
-    for i in (1..=6).rev() {
-        let g = i as f32 * 3.0;
-        let a = (70.0 * t * (1.0 - i as f32 / 7.0)) as u8;
-        painter.rect_filled(
-            rect.expand(g),
-            radius + g,
-            Color32::from_rgba_unmultiplied(230, 160, 90, a),
+fn soft_blob(painter: &egui::Painter, center: egui::Pos2, radius: f32, rgb: [u8; 3], alpha: u8) {
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(
+        center,
+        Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha),
+    );
+    let n = 48usize;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(
+            center + egui::vec2(a.cos() * radius, a.sin() * radius),
+            Color32::TRANSPARENT,
         );
     }
+    for i in 0..n {
+        let a = 1 + i as u32;
+        let b = 1 + ((i + 1) % n) as u32;
+        mesh.add_triangle(0, a, b);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_background(painter: &egui::Painter, rect: egui::Rect) {
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), Color32::from_rgb(253, 248, 241));
+    mesh.colored_vertex(rect.right_top(), Color32::from_rgb(250, 238, 232));
+    mesh.colored_vertex(rect.right_bottom(), Color32::from_rgb(246, 226, 216));
+    mesh.colored_vertex(rect.left_bottom(), Color32::from_rgb(238, 232, 245));
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+
+    let big = rect.width().max(rect.height());
+    soft_blob(
+        painter,
+        rect.left_top() + egui::vec2(rect.width() * 0.15, rect.height() * 0.12),
+        big * 0.45,
+        [255, 205, 195],
+        90,
+    );
+    soft_blob(
+        painter,
+        rect.right_bottom() - egui::vec2(rect.width() * 0.12, rect.height() * 0.15),
+        big * 0.5,
+        [205, 190, 240],
+        80,
+    );
 }
 
 fn draw_button(
@@ -545,7 +579,6 @@ fn draw_button(
     radius: f32,
     text_size: f32,
     filled: bool,
-    idle_glow: f32,
     enabled: bool,
 ) -> egui::Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
@@ -562,7 +595,6 @@ fn draw_button(
     };
     let pressed = enabled && resp.is_pointer_button_down_on();
     let r = if pressed { rect.shrink(3.0) } else { rect.expand(2.0 * hover_t) };
-    let glow_t = idle_glow + (1.0 - idle_glow) * hover_t;
 
     let (fill, txt, stroke) = if !enabled {
         (
@@ -585,9 +617,6 @@ fn draw_button(
     };
 
     let painter = ui.painter();
-    if enabled {
-        glow(painter, r, radius, glow_t);
-    }
     painter.rect_filled(r, radius, fill);
     painter.rect_stroke(r, radius, stroke);
 
@@ -609,17 +638,19 @@ fn draw_button(
 }
 
 fn big_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    draw_button(ui, text, egui::vec2(260.0, 64.0), 32.0, 24.0, true, 0.0, true)
+    draw_button(ui, text, egui::vec2(260.0, 64.0), 32.0, 24.0, true, true)
+}
+
+fn nav_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    draw_button(ui, text, egui::vec2(200.0, 60.0), 30.0, 22.0, true, true)
 }
 
 fn choice(ui: &mut egui::Ui, text: &str, selected: bool, size: egui::Vec2) -> egui::Response {
-    let idle = if selected { 0.55 } else { 0.0 };
-    draw_button(ui, text, size, 16.0, 24.0, selected, idle, true)
+    draw_button(ui, text, size, 16.0, 24.0, selected, true)
 }
 
 fn small_choice(ui: &mut egui::Ui, text: &str, selected: bool, size: egui::Vec2) -> egui::Response {
-    let idle = if selected { 0.55 } else { 0.0 };
-    draw_button(ui, text, size, 12.0, 18.0, selected, idle, true)
+    draw_button(ui, text, size, 12.0, 18.0, selected, true)
 }
 
 fn swatch(ui: &mut egui::Ui, c: [u8; 3], selected: bool) -> egui::Response {
@@ -629,7 +660,6 @@ fn swatch(ui: &mut egui::Ui, c: [u8; 3], selected: bool) -> egui::Response {
     let r = rect.shrink(4.0).expand(2.0 * t);
     let col = Color32::from_rgb(c[0], c[1], c[2]);
     let p = ui.painter();
-    glow(p, r, 18.0, if selected { 0.6 } else { t });
     p.rect_filled(r, 18.0, col);
     p.rect_stroke(r, 18.0, egui::Stroke::new(1.5_f32, Color32::from_gray(170)));
     if selected {
@@ -649,11 +679,16 @@ fn thumb_card(
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
     let ir = egui::Rect::from_min_size(rect.min, img);
-    glow(ui.painter(), ir.expand(3.0), 8.0, if selected { 0.7 } else { t });
     egui::Image::new(tex).rounding(6.0).paint_at(ui, ir);
     if selected {
         ui.painter()
             .rect_stroke(ir.expand(2.0), 8.0, egui::Stroke::new(3.0_f32, BROWN));
+    } else if t > 0.0 {
+        ui.painter().rect_stroke(
+            ir.expand(2.0),
+            8.0,
+            egui::Stroke::new(2.0_f32, TAN.gamma_multiply(t)),
+        );
     }
     ui.painter().text(
         egui::pos2(rect.center().x, rect.max.y - 10.0),
@@ -674,7 +709,6 @@ fn photo_card(ui: &mut egui::Ui, tex: &egui::TextureHandle, img_size: egui::Vec2
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
     let img_rect = egui::Rect::from_min_size(rect.min, img_size);
 
-    glow(ui.painter(), img_rect.expand(4.0), 10.0, t);
     ui.painter().rect_filled(img_rect.expand(4.0), 10.0, Color32::WHITE);
     egui::Image::new(tex).rounding(8.0).paint_at(ui, img_rect);
     if t > 0.0 {
@@ -738,11 +772,8 @@ fn step_bar(ui: &mut egui::Ui, current: usize) {
         } else if i < current {
             TAN
         } else {
-            Color32::from_gray(230)
+            Color32::from_gray(232)
         };
-        if i == current {
-            glow(ui.painter(), pill, h / 2.0, 0.6);
-        }
         ui.painter().rect_filled(pill, h / 2.0, fill);
         ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
         x += w + gap;
@@ -909,12 +940,15 @@ impl JE1App {
     // ----- screens -----
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
+        let avail = ui.available_size();
+        let ph = (avail.y - 360.0).clamp(300.0, 720.0);
+        let pw = (avail.x * 0.8).min(1100.0);
         ui.vertical_centered(|ui| {
             ui.add_space(6.0);
             ui.label(RichText::new("JE1").size(96.0).strong().color(BROWN));
             ui.label(RichText::new("PHOTO BOOTH").size(30.0).color(BROWN));
             ui.add_space(14.0);
-            self.preview(ui, 560.0, 315.0);
+            self.preview(ui, pw, ph);
             ui.add_space(18.0);
             if big_button(ui, "TOUCH TO START").clicked() {
                 self.screen = Screen::Layout;
@@ -956,16 +990,20 @@ impl JE1App {
 
     fn style_screen(&mut self, ui: &mut egui::Ui) {
         step_bar(ui, 1);
-        let psize = self
+        let avail = ui.available_size();
+        let pmax_w = (avail.x - 410.0 - 70.0).clamp(300.0, 1200.0);
+        let pmax_h = (avail.y - 230.0).clamp(250.0, 780.0);
+        let base = self
             .live
             .as_ref()
-            .map(|t| fit(t.size_vec2(), 700.0, 420.0))
-            .unwrap_or(egui::vec2(700.0, 394.0));
+            .map(|t| t.size_vec2())
+            .unwrap_or(egui::vec2(640.0, 480.0));
+        let psize = fit(base, pmax_w, pmax_h);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("CHOOSE YOUR STYLE!").size(40.0).color(BROWN));
             ui.add_space(16.0);
             center_row(ui, &[psize.x, 410.0], |ui| {
-                self.preview(ui, 700.0, 420.0);
+                self.preview(ui, pmax_w, pmax_h);
                 ui.vertical(|ui| {
                     ui.add_space(6.0);
                     ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
@@ -999,12 +1037,23 @@ impl JE1App {
         let total = self.layout.count();
         let target = self.retake.unwrap_or(self.shots.len());
         let elapsed = self.countdown_start.elapsed().as_secs_f32();
-        let remaining = 3 - (elapsed as i32);
-        let widths: Vec<f32> = self
-            .shots
-            .iter()
-            .map(|s| fit(s.tex.size_vec2(), 130.0, 98.0).x)
-            .collect();
+        let remaining = COUNTDOWN_SECS as i32 - (elapsed as i32);
+
+        let avail = ui.available_size();
+        let gap = ui.spacing().item_spacing.x;
+        let aspect = self
+            .live
+            .as_ref()
+            .map(|t| {
+                let s = t.size_vec2();
+                s.y / s.x
+            })
+            .unwrap_or(0.75);
+        let tw = ((avail.x - gap * (total as f32 - 1.0)) / total as f32).min(260.0);
+        let thumb = egui::vec2(tw, tw * aspect);
+        let pmax_h = (avail.y - thumb.y - 110.0).max(240.0);
+        let pmax_w = (avail.x * 0.96).min(1300.0);
+        let widths = vec![thumb.x; total];
 
         ui.vertical_centered(|ui| {
             ui.label(
@@ -1013,7 +1062,7 @@ impl JE1App {
                     .color(BROWN),
             );
             ui.add_space(8.0);
-            if let Some(rect) = self.preview(ui, 820.0, 440.0) {
+            if let Some(rect) = self.preview(ui, pmax_w, pmax_h) {
                 if remaining > 0 {
                     ui.painter().circle_filled(rect.center(), 130.0, Color32::from_black_alpha(130));
                     ui.painter().text(
@@ -1027,14 +1076,34 @@ impl JE1App {
             }
             ui.add_space(10.0);
             center_row(ui, &widths, |ui| {
-                for s in &self.shots {
-                    let size = fit(s.tex.size_vec2(), 130.0, 98.0);
-                    ui.add(egui::Image::new(&s.tex).fit_to_exact_size(size).rounding(6.0));
+                for i in 0..total {
+                    if let Some(s) = self.shots.get(i) {
+                        let r = ui.add(egui::Image::new(&s.tex).fit_to_exact_size(thumb).rounding(8.0));
+                        if i == target {
+                            ui.painter().rect_stroke(
+                                r.rect.expand(2.0),
+                                10.0,
+                                egui::Stroke::new(3.0_f32, BROWN),
+                            );
+                        }
+                    } else {
+                        let (rect, _) = ui.allocate_exact_size(thumb, egui::Sense::hover());
+                        let stroke_col = if i == target { BROWN } else { TAN };
+                        ui.painter().rect_filled(rect, 8.0, Color32::from_white_alpha(120));
+                        ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(2.0_f32, stroke_col));
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{}", i + 1),
+                            FontId::proportional(thumb.y * 0.4),
+                            stroke_col,
+                        );
+                    }
                 }
             });
         });
 
-        if elapsed >= 3.0 {
+        if elapsed >= COUNTDOWN_SECS {
             self.capture(ctx);
         }
         ctx.request_repaint_after(Duration::from_millis(33));
@@ -1042,19 +1111,25 @@ impl JE1App {
 
     fn pick(&mut self, ui: &mut egui::Ui) {
         step_bar(ui, 3);
-        let mut retake = None;
-        let (cols, w, h) = match self.layout {
-            Layout::Strip2 => (2usize, 420.0_f32, 320.0_f32),
-            Layout::Strip4 => (4usize, 270.0_f32, 205.0_f32),
-            Layout::Grid6 => (3usize, 300.0_f32, 200.0_f32),
+        let avail = ui.available_size();
+        let n = self.shots.len().max(1);
+        let (cols, max_card_w) = match self.layout {
+            Layout::Strip2 => (2usize, 760.0_f32),
+            Layout::Strip4 => (4usize, 520.0_f32),
+            Layout::Grid6 => (3usize, 640.0_f32),
         };
+        let rows = (n + cols - 1) / cols;
+        let sx = 20.0_f32;
+        ui.spacing_mut().item_spacing = egui::vec2(sx, 14.0);
+        let max_w = ((avail.x - sx * (cols as f32 - 1.0)) / cols as f32).min(max_card_w);
+        let max_h = ((avail.y - 175.0 - rows as f32 * 44.0) / rows as f32).max(120.0);
         let tsize = self
             .shots
             .first()
-            .map(|s| fit(s.tex.size_vec2(), w, h))
-            .unwrap_or(egui::vec2(w, h));
-        ui.spacing_mut().item_spacing = egui::vec2(20.0, 14.0);
+            .map(|s| fit(s.tex.size_vec2(), max_w, max_h))
+            .unwrap_or(egui::vec2(max_w, max_h));
 
+        let mut retake = None;
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("TOUCH A PHOTO TO RETAKE IT").size(36.0).color(BROWN));
             ui.add_space(10.0);
@@ -1109,6 +1184,14 @@ impl JE1App {
         let geo = self.geo.clone();
         let strip = self.strip_tex.clone();
 
+        let avail = ui.available_size();
+        let side = 420.0_f32;
+        let gap = 30.0_f32;
+        let sp = ui.spacing().item_spacing.x;
+        let center_w = (avail.x - 2.0 * side - 2.0 * gap - 4.0 * sp - 4.0).max(280.0);
+        let prev_h = (avail.y - 50.0).max(300.0);
+        let prev_w = (center_w - 10.0).max(200.0);
+
         let mut set_filter: Option<Filter> = None;
         let mut apply_all = false;
         let mut flip = false;
@@ -1116,166 +1199,192 @@ impl JE1App {
         let mut go_back = false;
         let mut go_next = false;
 
-        center_row(ui, &[350.0, 40.0, 300.0, 40.0, 420.0], |ui| {
+        ui.horizontal_top(|ui| {
             // ---- left: photo filters ----
-            ui.vertical(|ui| {
-                ui.label(RichText::new(format!("EDITING PHOTO {}", selected + 1)).size(26.0).color(BROWN));
-                ui.add_space(6.0);
-                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                for (row, chunk) in Filter::ALL.chunks(3).enumerate() {
-                    ui.horizontal(|ui| {
-                        for (c, f) in chunk.iter().enumerate() {
-                            let i = row * 3 + c;
-                            if let Some(t) = self.thumbs.get(i) {
-                                if thumb_card(ui, t, egui::vec2(110.0, 83.0), f.name(), *f == cur_filter)
-                                    .clicked()
-                                {
-                                    set_filter = Some(*f);
-                                }
-                            }
-                        }
-                    });
-                }
-                ui.add_space(6.0);
-                let flip_text = if cur_flip { "FLIP PHOTO: ON" } else { "FLIP PHOTO" };
-                if small_choice(ui, flip_text, cur_flip, egui::vec2(350.0, 52.0)).clicked() {
-                    flip = true;
-                }
-                if small_choice(ui, "APPLY FILTER TO ALL", false, egui::vec2(350.0, 52.0)).clicked() {
-                    apply_all = true;
-                }
-            });
-
-            ui.add_space(40.0);
-
-            // ---- center: strip preview ----
-            ui.vertical(|ui| {
-                if let Some(t) = &strip {
-                    let size = fit(t.size_vec2(), 300.0, 560.0);
-                    let resp = ui.add(
-                        egui::Image::new(t)
-                            .fit_to_exact_size(size)
-                            .rounding(6.0)
-                            .sense(egui::Sense::click()),
-                    );
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if let Some(g) = &geo {
-                        let s = size.x / g.w as f32;
-                        if resp.clicked() {
-                            if let Some(p) = resp.interact_pointer_pos() {
-                                let ix = (p.x - resp.rect.min.x) / s;
-                                let iy = (p.y - resp.rect.min.y) / s;
-                                pick = g.cells.iter().position(|&(x, y, w, h)| {
-                                    ix >= x as f32 && ix <= (x + w) as f32 && iy >= y as f32 && iy <= (y + h) as f32
-                                });
-                            }
-                        }
-                        if let Some(&(x, y, w, h)) = g.cells.get(selected) {
-                            let r = egui::Rect::from_min_size(
-                                resp.rect.min + egui::vec2(x as f32 * s, y as f32 * s),
-                                egui::vec2(w as f32 * s, h as f32 * s),
-                            );
-                            ui.painter().rect_stroke(
-                                r.expand(2.0),
-                                2.0,
-                                egui::Stroke::new(3.0_f32, Color32::from_rgb(235, 140, 60)),
-                            );
-                        }
-                    }
-                }
-                ui.label(RichText::new("TAP A PHOTO TO EDIT IT").size(16.0).color(BROWN));
-            });
-
-            ui.add_space(40.0);
-
-            // ---- right: frame options ----
-            ui.vertical(|ui| {
-                ui.label(RichText::new("FRAME COLOUR").size(22.0).color(BROWN));
-                ui.add_space(4.0);
-                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                for chunk in FRAME_COLORS.chunks(5) {
-                    ui.horizontal(|ui| {
-                        for (_name, c) in chunk {
-                            if swatch(ui, *c, self.frame.color == *c).clicked() {
-                                self.frame.color = *c;
-                                self.dirty = true;
-                            }
-                        }
-                    });
-                }
-
-                ui.add_space(8.0);
-                ui.label(RichText::new("FRAME DESIGN").size(22.0).color(BROWN));
-                let designs = [
-                    (Design::Plain, "PLAIN"),
-                    (Design::Dots, "DOTS"),
-                    (Design::Stripes, "STRIPES"),
-                    (Design::Checker, "CHECKER"),
-                    (Design::Film, "FILM"),
-                ];
-                for chunk in designs.chunks(3) {
-                    ui.horizontal(|ui| {
-                        for (d, name) in chunk {
-                            if small_choice(ui, name, self.frame.design == *d, egui::vec2(130.0, 48.0)).clicked() {
-                                self.frame.design = *d;
-                                self.dirty = true;
-                            }
-                        }
-                    });
-                }
-
-                ui.add_space(8.0);
-                ui.label(RichText::new("STICKERS").size(22.0).color(BROWN));
-                let st_text = if self.frame.stickers { "STICKERS: ON" } else { "STICKERS: OFF" };
-                if small_choice(ui, st_text, self.frame.stickers, egui::vec2(410.0, 48.0)).clicked() {
-                    self.frame.stickers = !self.frame.stickers;
-                    self.dirty = true;
-                }
-                if self.stickers.is_empty() {
+            ui.allocate_ui_with_layout(
+                egui::vec2(side, avail.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(side);
                     ui.label(
-                        RichText::new("Placeholders. Add PNGs to the 'stickers' folder.")
-                            .size(14.0)
+                        RichText::new(format!("EDITING PHOTO {}", selected + 1))
+                            .size(26.0)
                             .color(BROWN),
                     );
-                }
+                    ui.add_space(16.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    for (row, chunk) in Filter::ALL.chunks(3).enumerate() {
+                        ui.horizontal(|ui| {
+                            for (c, f) in chunk.iter().enumerate() {
+                                let i = row * 3 + c;
+                                if let Some(t) = self.thumbs.get(i) {
+                                    if thumb_card(ui, t, egui::vec2(110.0, 83.0), f.name(), *f == cur_filter)
+                                        .clicked()
+                                    {
+                                        set_filter = Some(*f);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    ui.add_space(20.0);
+                    let flip_text = if cur_flip { "FLIP PHOTO: ON" } else { "FLIP PHOTO" };
+                    if small_choice(ui, flip_text, cur_flip, egui::vec2(350.0, 52.0)).clicked() {
+                        flip = true;
+                    }
+                    if small_choice(ui, "APPLY FILTER TO ALL", false, egui::vec2(350.0, 52.0)).clicked() {
+                        apply_all = true;
+                    }
+                },
+            );
 
-                ui.add_space(8.0);
-                ui.label(RichText::new("DATE").size(22.0).color(BROWN));
-                ui.horizontal(|ui| {
-                    let opts = [
-                        (DatePos::Footer, "FOOTER"),
-                        (DatePos::OnPhoto, "ON PHOTO"),
-                        (DatePos::Off, "OFF"),
-                    ];
-                    for (p, name) in opts {
-                        if small_choice(ui, name, self.date_pos == p, egui::vec2(130.0, 48.0)).clicked() {
-                            self.date_pos = p;
-                            self.dirty = true;
+            ui.add_space(gap);
+
+            // ---- center: strip preview ----
+            ui.allocate_ui_with_layout(
+                egui::vec2(center_w, avail.y),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(center_w);
+                    if let Some(t) = &strip {
+                        let size = fit(t.size_vec2(), prev_w, prev_h);
+                        let resp = ui.add(
+                            egui::Image::new(t)
+                                .fit_to_exact_size(size)
+                                .rounding(6.0)
+                                .sense(egui::Sense::click()),
+                        );
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if let Some(g) = &geo {
+                            let s = size.x / g.w as f32;
+                            if resp.clicked() {
+                                if let Some(p) = resp.interact_pointer_pos() {
+                                    let ix = (p.x - resp.rect.min.x) / s;
+                                    let iy = (p.y - resp.rect.min.y) / s;
+                                    pick = g.cells.iter().position(|&(x, y, w, h)| {
+                                        ix >= x as f32
+                                            && ix <= (x + w) as f32
+                                            && iy >= y as f32
+                                            && iy <= (y + h) as f32
+                                    });
+                                }
+                            }
+                            if let Some(&(x, y, w, h)) = g.cells.get(selected) {
+                                let r = egui::Rect::from_min_size(
+                                    resp.rect.min + egui::vec2(x as f32 * s, y as f32 * s),
+                                    egui::vec2(w as f32 * s, h as f32 * s),
+                                );
+                                ui.painter().rect_stroke(
+                                    r.expand(2.0),
+                                    2.0,
+                                    egui::Stroke::new(3.0_f32, Color32::from_rgb(235, 140, 60)),
+                                );
+                            }
                         }
                     }
-                });
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.date_text)
-                        .font(FontId::proportional(22.0))
-                        .desired_width(200.0)
-                        .char_limit(12),
-                );
-                if r.changed() {
-                    self.dirty = true;
-                }
-            });
-        });
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("TAP A PHOTO TO EDIT IT").size(16.0).color(BROWN));
+                },
+            );
 
-        ui.add_space(12.0);
-        ui.vertical_centered(|ui| {
-            center_row(ui, &[260.0, 260.0], |ui| {
-                if big_button(ui, "BACK").clicked() {
-                    go_back = true;
-                }
-                if big_button(ui, "NEXT").clicked() {
-                    go_next = true;
-                }
-            });
+            ui.add_space(gap);
+
+            // ---- right: frame options ----
+            ui.allocate_ui_with_layout(
+                egui::vec2(side, avail.y),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(side);
+                    ui.label(RichText::new("FRAME COLOUR").size(22.0).color(BROWN));
+                    ui.add_space(12.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    for chunk in FRAME_COLORS.chunks(5) {
+                        ui.horizontal(|ui| {
+                            for (_name, c) in chunk {
+                                if swatch(ui, *c, self.frame.color == *c).clicked() {
+                                    self.frame.color = *c;
+                                    self.dirty = true;
+                                }
+                            }
+                        });
+                    }
+
+                    ui.add_space(26.0);
+                    ui.label(RichText::new("FRAME DESIGN").size(22.0).color(BROWN));
+                    ui.add_space(12.0);
+                    let designs = [
+                        (Design::Plain, "PLAIN"),
+                        (Design::Dots, "DOTS"),
+                        (Design::Stripes, "STRIPES"),
+                        (Design::Checker, "CHECKER"),
+                        (Design::Film, "FILM"),
+                    ];
+                    for chunk in designs.chunks(3) {
+                        ui.horizontal(|ui| {
+                            for (d, name) in chunk {
+                                if small_choice(ui, name, self.frame.design == *d, egui::vec2(130.0, 48.0))
+                                    .clicked()
+                                {
+                                    self.frame.design = *d;
+                                    self.dirty = true;
+                                }
+                            }
+                        });
+                    }
+
+                    ui.add_space(26.0);
+                    ui.label(RichText::new("STICKERS").size(22.0).color(BROWN));
+                    ui.add_space(12.0);
+                    let st_text = if self.frame.stickers { "STICKERS: ON" } else { "STICKERS: OFF" };
+                    if small_choice(ui, st_text, self.frame.stickers, egui::vec2(410.0, 48.0)).clicked() {
+                        self.frame.stickers = !self.frame.stickers;
+                        self.dirty = true;
+                    }
+                    if self.stickers.is_empty() {
+                        ui.label(
+                            RichText::new("Placeholders. Add PNGs to the 'stickers' folder.")
+                                .size(14.0)
+                                .color(BROWN),
+                        );
+                    }
+
+                    ui.add_space(26.0);
+                    ui.label(RichText::new("DATE").size(22.0).color(BROWN));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let opts = [
+                            (DatePos::Footer, "FOOTER"),
+                            (DatePos::OnPhoto, "ON PHOTO"),
+                            (DatePos::Off, "OFF"),
+                        ];
+                        for (p, name) in opts {
+                            if small_choice(ui, name, self.date_pos == p, egui::vec2(130.0, 48.0)).clicked() {
+                                self.date_pos = p;
+                                self.dirty = true;
+                            }
+                        }
+                    });
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.date_text)
+                            .font(FontId::proportional(22.0))
+                            .desired_width(200.0)
+                            .char_limit(12),
+                    );
+                    if r.changed() {
+                        self.dirty = true;
+                    }
+
+                    ui.add_space(28.0);
+                    ui.horizontal(|ui| {
+                        if nav_button(ui, "BACK").clicked() {
+                            go_back = true;
+                        }
+                        if nav_button(ui, "NEXT").clicked() {
+                            go_next = true;
+                        }
+                    });
+                },
+            );
         });
 
         // ----- apply actions -----
@@ -1318,10 +1427,11 @@ impl JE1App {
 
     fn done(&mut self, ui: &mut egui::Ui) {
         step_bar(ui, 5);
+        let avail = ui.available_size();
         let strip = self.strip_tex.clone();
         let size = strip
             .as_ref()
-            .map(|t| fit(t.size_vec2(), 520.0, 600.0))
+            .map(|t| fit(t.size_vec2(), 700.0, (avail.y - 120.0).max(300.0)))
             .unwrap_or(egui::vec2(300.0, 500.0));
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("YOUR PHOTOS ARE READY!").size(36.0).color(BROWN));
@@ -1348,7 +1458,7 @@ impl JE1App {
                     self.screen = Screen::Edit;
                 }
                 ui.add_space(10.0);
-                draw_button(ui, "PRINT (soon)", egui::vec2(260.0, 64.0), 32.0, 24.0, false, 0.0, false);
+                draw_button(ui, "PRINT (soon)", egui::vec2(260.0, 64.0), 32.0, 24.0, false, false);
                 ui.add_space(10.0);
                 if big_button(ui, "FINISH").clicked() {
                     self.screen = Screen::Welcome;
@@ -1366,8 +1476,12 @@ impl eframe::App for JE1App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         self.pull_frame(ctx);
 
+        // soft gradient background
+        let bg = ctx.layer_painter(egui::LayerId::background());
+        paint_background(&bg, ctx.screen_rect());
+
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(CREAM).inner_margin(24.0))
+            .frame(egui::Frame::none().inner_margin(24.0))
             .show(ctx, |ui| match self.screen {
                 Screen::Welcome => self.welcome(ui),
                 Screen::Layout => self.layout_screen(ui),
